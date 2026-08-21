@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="id"><head><meta charset="utf-8"><title>Desain Arsitektur Terbaru SupportDesk</title><style>body{font-family:Calibri,Arial,sans-serif;color:#14213d;line-height:1.45;margin:2.2cm}h1{color:#10263e;font-size:24pt}h2{color:#0d4da9;font-size:16pt;margin-top:25px;border-bottom:1px solid #cbd5e1;padding-bottom:4px}table{border-collapse:collapse;width:100%;margin:12px 0}th{background:#10263e;color:#fff}td,th{border:1px solid #b8c6d6;padding:8px;vertical-align:top}code,pre{font-family:Consolas,monospace;font-size:9.5pt}pre{background:#f1f5f9;border-left:4px solid #1864d8;padding:13px;white-space:pre-wrap}.note{background:#eaf3ff;border-left:4px solid #1864d8;padding:12px}.warn{background:#fff4dc;border-left:4px solid #bd6a00;padding:12px}.small{color:#66758a;font-size:9.5pt}</style></head>
+<body>
+<h1>Desain Arsitektur Sistem — SupportDesk</h1>
+<p><strong>Versi:</strong> 2.0 | <strong>Tanggal:</strong> 20 Agustus 2026 | <strong>Status:</strong> Baseline penguatan keamanan</p>
+<div class="note">Dokumen ini menggambarkan arsitektur aplikasi setelah penambahan verifikasi email, rate limiting, penguatan kata sandi, header keamanan, audit trail, dan administrasi akun tanpa kredensial bawaan.</div>
+<h2>1. Ringkasan arsitektur</h2>
+<p>SupportDesk adalah aplikasi monolitik MVC berbasis Laravel 12. Portal pelapor dan panel staf Filament berjalan dalam satu aplikasi dan database, tetapi memakai alur autentikasi serta pembatasan akses yang berbeda. Permintaan web melewati middleware Laravel untuk sesi, CSRF, autentikasi, verifikasi email, pembatasan laju permintaan, dan header keamanan.</p>
+<pre>Pelapor -- HTTPS --> Portal Blade --> Routes/Middleware --> Controller --> Eloquent --> Database
+                                         |                                |
+                                         +-- SecurityHeaders              +-- AuditLog
+
+Staf Admin -- HTTPS --> /admin (Filament + Livewire) --> Auth Filament --> Eloquent --> Database</pre>
+<h2>2. Komponen utama</h2>
+<table><tr><th>Lapisan</th><th>Komponen</th><th>Tanggung jawab</th></tr><tr><td>Presentasi pelapor</td><td>Blade Views</td><td>Beranda, registrasi, login, verifikasi email, reset kata sandi, tiket, pelacakan, dan dashboard pelanggan.</td></tr><tr><td>Presentasi staf</td><td>Filament 5 / Livewire</td><td>Panel <code>/admin</code> untuk manajemen tiket, kategori, dan akun admin.</td></tr><tr><td>Routing</td><td>routes/web.php</td><td>Pemetaan rute dan middleware guest, auth, verified, signed, CSRF, serta throttle.</td></tr><tr><td>Aplikasi</td><td>Controller Laravel</td><td>Validasi, autentikasi pelanggan, reset kata sandi, pembuatan dan pelacakan tiket, dashboard, dan pesan tiket.</td></tr><tr><td>Keamanan</td><td>SecurityHeaders + RateLimiter</td><td>Anti-clickjacking, CSP portal publik, anti MIME-sniffing, kebijakan referrer/permissions, dan mitigasi brute force/spam.</td></tr><tr><td>Domain/data</td><td>Eloquent Models</td><td>User, Category, Ticket, TicketMessage, PortalNotification, dan AuditLog.</td></tr><tr><td>Persistensi</td><td>MySQL</td><td>Menyimpan transaksi, sesi, token reset kata sandi, notifikasi, dan audit trail.</td></tr></table>
+<h2>3. Kontrol akses dan autentikasi</h2>
+<table><tr><th>Aktor</th><th>Akses</th><th>Kontrol</th></tr><tr><td>Pengunjung</td><td>Beranda, registrasi, login, reset sandi, pelacakan tiket.</td><td>CSRF dan rate limit; pelacakan dibatasi 5 permintaan/menit/IP.</td></tr><tr><td>Pelapor terdaftar</td><td>Menunggu verifikasi email.</td><td>Wajib menyetujui pemrosesan data dan memakai kata sandi kuat.</td></tr><tr><td>Pelapor terverifikasi</td><td>Membuat tiket, dashboard, mengirim pesan pada tiket milik sendiri.</td><td><code>auth</code>, <code>verified</code>, dan pemeriksaan kepemilikan tiket.</td></tr><tr><td>Admin</td><td>Panel Filament, manajemen tiket, kategori, serta akun admin.</td><td>Hanya <code>is_admin=true</code> yang lolos <code>canAccessPanel()</code>.</td></tr></table>
+<pre>Registrasi -> validasi kata sandi & persetujuan -> login sementara -> kirim email verifikasi
+Email terverifikasi -> akses /open-ticket dan /dashboard
+Admin -> /admin/login -> autentikasi Filament -> User::canAccessPanel() -> panel admin</pre>
+<h2>4. Kontrol keamanan</h2>
+<table><tr><th>Kontrol</th><th>Penerapan</th><th>Tujuan</th></tr><tr><td>Verifikasi email</td><td>Laravel MustVerifyEmail; rute signed dan dibatasi.</td><td>Mengurangi akun palsu.</td></tr><tr><td>Kata sandi</td><td>Minimal 12 karakter, mixed case, angka, simbol, dan cek kebocoran.</td><td>Mengurangi pengambilalihan akun.</td></tr><tr><td>Rate limit</td><td>Login 5/menit, pendaftaran 5/jam, cek tiket 5/menit, tulis tiket/pesan 10/menit.</td><td>Mengurangi brute force dan spam.</td></tr><tr><td>Keamanan browser</td><td>X-Frame-Options DENY, nosniff, Referrer-Policy, Permissions-Policy, CSP portal publik, HSTS pada HTTPS.</td><td>Mengurangi clickjacking, XSS, dan kebocoran referer.</td></tr><tr><td>Audit trail</td><td><code>audit_logs</code> mencatat pembuatan/perubahan tiket, aktor, IP, user-agent, dan perubahan status/kategori/prioritas.</td><td>Akuntabilitas dan investigasi insiden.</td></tr><tr><td>Penghapusan</td><td>Aksi hapus tiket dan akun admin ditiadakan dari panel.</td><td>Melindungi riwayat layanan.</td></tr></table>
+<h2>5. Model data dan relasi</h2>
+<pre>users (1) ---&lt; tickets (N) ---&lt; ticket_messages (N)
+  |                 |
+  +---&lt; portal_notifications (N)
+  +---&lt; audit_logs (N, actor)
+
+categories (1) ---&lt; tickets (N)</pre>
+<table><tr><th>Entitas</th><th>Data inti</th><th>Catatan</th></tr><tr><td>users</td><td>name, email unik, email_verified_at, password hash, is_admin</td><td>Password tidak disimpan dalam bentuk asli.</td></tr><tr><td>tickets</td><td>ticket_number unik, pelapor, kategori, subjek, deskripsi, status, prioritas</td><td>Status: open, in_progress, resolved, closed.</td></tr><tr><td>ticket_messages</td><td>tiket, pengirim, isi pesan, is_staff</td><td>Pelanggan hanya dapat menulis pada tiket sendiri.</td></tr><tr><td>portal_notifications</td><td>pelapor, tiket, judul, pesan, tipe, read_at</td><td>Dibuat saat tiket dibuat atau status berubah.</td></tr><tr><td>audit_logs</td><td>aktor, event, objek, IP, user-agent, nilai lama/baru</td><td>Mendukung penelusuran perubahan administrasi tiket.</td></tr></table>
+<h2>6. Alur tiket</h2>
+<pre>1. Pelapor login dan memverifikasi email.
+2. Pelapor mengirim formulir tiket.
+3. Middleware membatasi laju permintaan; controller memvalidasi kategori aktif dan data input.
+4. Model Ticket membuat nomor TKT-xxxxxx, menyimpan tiket dan notifikasi.
+5. AuditLog mencatat pembuatan tiket.
+6. Admin memperbarui status melalui Filament.
+7. Model Ticket mencatat audit perubahan serta membuat notifikasi untuk pelapor.
+8. Pelapor melihat pembaruan di dashboard atau melalui pelacakan tiket.</pre>
+<h2>7. Rute inti</h2>
+<table><tr><th>Area</th><th>Rute</th><th>Proteksi</th></tr><tr><td>Publik</td><td>/, /check-ticket</td><td>CSRF untuk POST; throttle cek tiket.</td></tr><tr><td>Autentikasi</td><td>/register, /login, /forgot-password, /reset-password</td><td>Guest, CSRF, rate limit.</td></tr><tr><td>Verifikasi</td><td>/email/verify/*</td><td>Auth, signed URL, throttle.</td></tr><tr><td>Pelapor</td><td>/open-ticket, /dashboard, /tickets/{ticket}/messages</td><td>Auth, email verified, CSRF, rate limit, ownership check.</td></tr><tr><td>Staf</td><td>/admin, /admin/login</td><td>Autentikasi Filament dan <code>is_admin</code>.</td></tr></table>
+<h2>8. Deployment produksi</h2>
+<div class="warn"><strong>Wajib sebelum go-live:</strong> gunakan HTTPS, set <code>APP_ENV=production</code>, <code>APP_DEBUG=false</code>, <code>SESSION_SECURE_COOKIE=true</code>, SMTP resmi, database terkelola, backup terenkripsi yang diuji restore-nya, monitoring log/uptime, dan akses admin dengan MFA. Jangan gunakan Laragon atau kredensial contoh untuk produksi.</div>
+<p>Rekomendasi berikutnya: WAF/reverse proxy, pemisahan peran admin-petugas-auditor, retensi data, kebijakan privasi resmi, uji penetrasi independen, dan prosedur respons insiden.</p>
+<p class="small">Dokumen ini adalah desain teknis aplikasi saat ini; penetapan kepatuhan regulasi dan persetujuan operasional harus dilakukan oleh tim keamanan, DPO, dan pimpinan instansi.</p>
+</body></html>
